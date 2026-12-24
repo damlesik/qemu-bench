@@ -77,3 +77,89 @@ jobs:
           name: XM530-boot-log
           path: boot-output.txt
           retention-days: 7
+      
+      - name: Prepare simulated NOR flash
+        run: |
+          python3 - <<'PY'
+          import zipfile
+          import io
+          import struct
+          import zlib
+          from pathlib import Path
+
+          flash = bytearray(b'\xff' * (8 * 1024 * 1024))
+          ranges = []
+
+          with zipfile.ZipFile("XM530-experimental-firmware.zip") as outer:
+              bins = [n for n in outer.namelist() if n.endswith(".bin")]
+              assert len(bins) == 1
+
+              with zipfile.ZipFile(io.BytesIO(outer.read(bins[0]))) as inner:
+                  for name in [
+                      "u-boot.env.img",
+                      "uImage.img",
+                      "rootfs.img",
+                      "mtd-x.jffs2.img"
+                  ]:
+                      image = inner.read(name)
+                      magic, hcrc, stamp, size, start, end, crc = \
+                          struct.unpack(">7I", image[:28])
+
+                      data = image[64:]
+
+                      assert magic == 0x27051956
+                      assert len(data) == size
+                      assert zlib.crc32(data) == crc
+                      assert 0 <= start < end <= len(flash)
+                      assert start + size == end
+                      assert all(end <= a or start >= b for a, b in ranges)
+
+                      flash[start:end] = data
+                      ranges.append((start, end))
+                      print(f"{name}: {start:#010x}-{end:#010x} CRC OK")
+
+          Path("simulated-nor.bin").write_bytes(flash)
+          print("PASS: Simulated NOR image created")
+          PY
+
+      - name: Test XM530 Split NOR boot
+        timeout-minutes: 6
+        run: |
+          touch flash-boot-output.txt
+
+          timeout 280 ./qemu-src/build/qemu-system-arm \
+            -M xm530,flash-file=simulated-nor.bin \
+            -m 64M \
+            -smp 2 \
+            -kernel qemu-boot/uImage.xm530 \
+            -display none \
+            -serial file:flash-boot-output.txt \
+            -monitor none \
+            -nic user,restrict=on \
+            -append "mem=35M console=ttyAMA0,115200 root=/dev/mtdblock3 rootfstype=squashfs init=/init mtdparts=xm_sfc:256k(boot),64k(env),2048k(kernel),5120k(rootfs),-(rootfs_data)" &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 270); do
+            if grep -q "login:" flash-boot-output.txt; then
+              break
+            fi
+            kill -0 "$PID" 2>/dev/null || break
+            sleep 1
+          done
+
+          cat flash-boot-output.txt
+
+          grep -q "split NOR layout" flash-boot-output.txt
+          grep -q "VFS: Mounted root" flash-boot-output.txt
+          grep -q "login:" flash-boot-output.txt
+
+          echo "PASS: Split NOR boot successful"
+
+      - name: Save flash boot log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: XM530-flash-boot-log
+          path: flash-boot-output.txt
+          retention-days: 7
