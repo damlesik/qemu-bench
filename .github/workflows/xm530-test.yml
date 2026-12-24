@@ -1,0 +1,36 @@
+name: XM530 Experimental Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-qemu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ninja-build meson pkg-config \
+            libglib2.0-dev libpixman-1-dev libfdt-dev \
+            zlib1g-dev libslirp-dev \
+            python3 python3-venv git \
+            gcc-arm-linux-gnueabi libc6-dev-armel-cross \
+            python3-pil ffmpeg ccache \
+            libx264-dev libx265-dev
+
+      - name: Build QEMU
+        run: bash qemu/setup.sh
+
+      - name: Verify XM530 support
+        run: |
+          ./qemu-src/build/qemu-system-arm --version
+          ./qemu-src/build/qemu-system-arm -machine help | grep -E '^xm530 '
