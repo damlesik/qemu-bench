@@ -122,6 +122,89 @@ jobs:
           print("PASS: Simulated NOR image created")
           PY
 
+      - name: Prepare vendor U-Boot emulation
+        run: |
+          curl -fLsS \
+            "https://github.com/OpenIPC/xmupdates/releases/download/firmware-archive/id1872__00030688.1__00030688.1IPC_XM530_50X20-WNS_WIFINVRXM712.712.Nat_V5.00.R02.zip" \
+            -o factory.zip
+
+          echo "8b5dc1b05b89f7ba662e7585591c2b382acb98d0035d3e54382df5c41fd5e542  factory.zip" | sha256sum -c -
+
+          python3 - <<'PY'
+          import zipfile
+          import io
+          import struct
+          import zlib
+          from pathlib import Path
+
+          with zipfile.ZipFile("factory.zip") as outer:
+              name = next(
+                  n for n in outer.namelist()
+                  if n.split("/")[-1].startswith("General_")
+                  and n.endswith(".bin")
+              )
+              with zipfile.ZipFile(io.BytesIO(outer.read(name))) as inner:
+                  image = inner.read("u-boot.bin.img")
+
+          magic, hcrc, stamp, size, start, end, crc = \
+              struct.unpack(">7I", image[:28])
+
+          boot = image[64:]
+
+          assert magic == 0x27051956
+          assert len(boot) == size == 194496
+          assert zlib.crc32(boot) == crc
+          assert start == 0
+
+          flash = bytearray(Path("simulated-nor.bin").read_bytes())
+          assert len(flash) == 8 * 1024 * 1024
+          flash[:len(boot)] = boot
+
+          Path("qemu-uboot-test.bin").write_bytes(flash)
+          print("PASS: U-Boot emulation input prepared")
+          PY
+
+      - name: Test complete XM530 boot
+        timeout-minutes: 5
+        run: |
+          touch uboot-output.txt
+
+          timeout 240 ./qemu-src/build/qemu-system-arm \
+            -M xm530,flash-file=qemu-uboot-test.bin \
+            -m 64M \
+            -smp 2 \
+            -display none \
+            -serial file:uboot-output.txt \
+            -monitor none \
+            -nic user,restrict=on &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 230); do
+            if grep -q "login:" uboot-output.txt; then
+              break
+            fi
+            kill -0 "$PID" 2>/dev/null || break
+            sleep 1
+          done
+
+          cat uboot-output.txt
+
+          grep -q "U-Boot 2014.04" uboot-output.txt
+          grep -q "Linux version" uboot-output.txt
+          grep -q "VFS: Mounted root" uboot-output.txt
+          grep -q "login:" uboot-output.txt
+
+          echo "PASS: Complete XM530 boot successful"
+
+      - name: Save U-Boot test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: XM530-uboot-log
+          path: uboot-output.txt
+          retention-days: 7
+          
       - name: Test XM530 Split NOR boot
         timeout-minutes: 6
         run: |
