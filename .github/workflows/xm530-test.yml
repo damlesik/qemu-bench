@@ -34,3 +34,46 @@ jobs:
         run: |
           ./qemu-src/build/qemu-system-arm --version
           ./qemu-src/build/qemu-system-arm -machine help | grep -E '^xm530 '
+      - name: Extract experimental firmware
+        run: |
+          unzip -o xm530-qemu-test-input.zip -d qemu-boot
+          sha256sum qemu-boot/uImage.xm530
+          sha256sum qemu-boot/rootfs.squashfs.xm530
+
+      - name: Test XM530 Linux boot
+        timeout-minutes: 4
+        run: |
+          timeout 150 ./qemu-src/build/qemu-system-arm \
+            -M xm530 \
+            -m 64M \
+            -smp 2 \
+            -kernel qemu-boot/uImage.xm530 \
+            -initrd qemu-boot/rootfs.squashfs.xm530 \
+            -nographic \
+            -serial file:boot-output.txt \
+            -monitor none \
+            -nic user,restrict=on \
+            -append "console=ttyAMA0,115200 root=/dev/ram0 rootfstype=squashfs" &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 140); do
+            if grep -q "login:" boot-output.txt 2>/dev/null; then
+              cat boot-output.txt
+              echo "PASS: Linux reached login prompt"
+              exit 0
+            fi
+            sleep 1
+          done
+
+          cat boot-output.txt
+          echo "FAIL: Login prompt not reached"
+          exit 1
+
+      - name: Save boot log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: XM530-boot-log
+          path: boot-output.txt
+          retention-days: 7
